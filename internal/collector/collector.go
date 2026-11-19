@@ -51,15 +51,24 @@ type Series struct {
 	Total, Recent model.Hist
 	Counter       uint64
 	RecentCounter uint64
+
+	lastActive time.Time // last poll with a non-zero delta (or creation)
 }
 
 type Options struct {
 	PerPID    bool
 	MaxSeries int // <=0 means unlimited
-	StaleTTL  time.Duration
-	Alive     func(tgid uint32) bool // default: /proc/<tgid> exists
-	Now       func() time.Time
+	// StaleTTL is how long a dead tgid's state is kept before eviction. In
+	// comm mode, series idle for more than ageOutFactor*StaleTTL are also
+	// removed (0 disables both).
+	StaleTTL time.Duration
+	Alive    func(tgid uint32) bool // default: /proc/<tgid> exists
+	Now      func() time.Time
 }
+
+// ageOutFactor * StaleTTL is the idle time after which a comm-mode series
+// is removed.
+const ageOutFactor = 10
 
 type rawKey struct {
 	kind Kind
@@ -86,6 +95,7 @@ type Collector struct {
 	prev      map[rawKey]prevVal
 	series    map[seriesKey]*Series
 	deadSince map[uint32]time.Time
+	now       time.Time // time of the current Poll
 }
 
 func New(src Source, o Options) *Collector {
@@ -114,6 +124,7 @@ func (c *Collector) Poll() error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.now = c.o.Now()
 
 	for _, s := range c.series {
 		s.Recent, s.RecentCounter = model.Hist{}, 0
@@ -143,6 +154,7 @@ func (c *Collector) Poll() error {
 		c.addCounter(rawKey{kind: KindDropped, name: name}, snap.Comms, cur)
 	}
 	c.expire(inSnap)
+	c.ageOut()
 	return nil
 }
 
@@ -168,12 +180,18 @@ func (c *Collector) labels(k rawKey, comms map[uint32]string) Labels {
 	return l
 }
 
-func (c *Collector) get(k rawKey, comms map[uint32]string) *Series {
+// get returns the series for k, creating it unless create is false (then
+// it may return nil). Zero deltas don't create series, so an aged-out
+// series of a still-running but idle process stays gone.
+func (c *Collector) get(k rawKey, comms map[uint32]string, create bool) *Series {
 	l := c.labels(k, comms)
 	sk := seriesKey{k.kind, l}
 	s, ok := c.series[sk]
 	if ok {
 		return s
+	}
+	if !create && k.kind != KindDropped {
+		return nil
 	}
 	if c.o.MaxSeries > 0 && len(c.series) >= c.o.MaxSeries && k.kind != KindDropped {
 		l = Labels{Comm: other, Syscall: l.Syscall}
@@ -182,7 +200,7 @@ func (c *Collector) get(k rawKey, comms map[uint32]string) *Series {
 			return s
 		}
 	}
-	s = &Series{Kind: k.kind, Labels: l}
+	s = &Series{Kind: k.kind, Labels: l, lastActive: c.now}
 	c.series[sk] = s
 	return s
 }
@@ -194,9 +212,15 @@ func (c *Collector) addHist(k rawKey, comms map[uint32]string, cur model.Hist) {
 		d = cur.Sub(p)
 	}
 	c.prev[k] = prevVal{h: cur}
-	s := c.get(k, comms)
+	s := c.get(k, comms, d.Count > 0)
+	if s == nil {
+		return
+	}
 	s.Total.Add(d)
 	s.Recent.Add(d)
+	if d.Count > 0 {
+		s.lastActive = c.now
+	}
 }
 
 func (c *Collector) addCounter(k rawKey, comms map[uint32]string, cur uint64) {
@@ -206,9 +230,15 @@ func (c *Collector) addCounter(k rawKey, comms map[uint32]string, cur uint64) {
 		d = cur - p
 	}
 	c.prev[k] = prevVal{c: cur}
-	s := c.get(k, comms)
+	s := c.get(k, comms, d > 0)
+	if s == nil {
+		return
+	}
 	s.Counter += d
 	s.RecentCounter += d
+	if d > 0 {
+		s.lastActive = c.now
+	}
 }
 
 // expire drops prev state for tgids dead longer than StaleTTL and evicts
@@ -223,7 +253,7 @@ func (c *Collector) expire(inSnap map[uint32]bool) {
 			tgids[k.tgid] = true
 		}
 	}
-	now := c.o.Now()
+	now := c.now
 	var stale []uint32
 	for tg := range tgids {
 		if c.o.Alive(tg) {
@@ -268,6 +298,38 @@ func (c *Collector) expire(inSnap map[uint32]bool) {
 	for k := range c.prev {
 		if k.kind != KindDropped && drop[k.tgid] {
 			delete(c.prev, k)
+		}
+	}
+	// Per-pid series of an evicted tgid can never grow again (a reused
+	// tgid starts a new series from zero), so free their cardinality slots.
+	if c.o.PerPID {
+		pids := make(map[string]bool, len(drop))
+		for tg := range drop {
+			pids[strconv.FormatUint(uint64(tg), 10)] = true
+		}
+		for k, s := range c.series {
+			if s.Labels.PID != "" && pids[s.Labels.PID] {
+				delete(c.series, k)
+			}
+		}
+	}
+}
+
+// ageOut removes comm-mode series idle for more than ageOutFactor*StaleTTL,
+// freeing their cardinality slots. A comm that becomes active again starts
+// a new series from zero (a counter reset for Prometheus). The
+// [unattributed], [other] and dropped series are never removed.
+func (c *Collector) ageOut() {
+	if c.o.PerPID || c.o.StaleTTL <= 0 {
+		return
+	}
+	limit := ageOutFactor * c.o.StaleTTL
+	for k, s := range c.series {
+		if s.Kind == KindDropped || s.Labels.Comm == unattributed || s.Labels.Comm == other {
+			continue
+		}
+		if s.Recent.Count == 0 && s.RecentCounter == 0 && c.now.Sub(s.lastActive) > limit {
+			delete(c.series, k)
 		}
 	}
 }

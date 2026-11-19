@@ -265,3 +265,115 @@ func TestEvictThenPidReuseCountsFull(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 }
+
+func TestPerPIDSeriesRemovedOnEvict(t *testing.T) {
+	cm := map[uint32]string{10: "a", 11: "a"}
+	both := snap(t, cm, map[uint32]uint64{10: 100, 11: 1})
+	both.Connect[10] = h(2)
+	src := &fakeSrc{snaps: []model.Snapshot{both, both, both, snap(t, cm, map[uint32]uint64{11: 1})}}
+	alive := func(tg uint32) bool { return tg != 10 }
+	c, ck := newC(evictSrc{src}, collector.Options{PerPID: true, StaleTTL: time.Minute, Alive: alive})
+	c.Poll()
+	c.Poll() // starts the dead clock for 10
+	if find(c.View(), collector.KindSyscall, collector.Labels{Comm: "a", PID: "10", Syscall: "read"}) == nil {
+		t.Fatal("pid 10 series missing before evict")
+	}
+	ck.t = ck.t.Add(time.Minute + time.Second)
+	c.Poll() // evicts 10
+	c.Poll()
+	v := c.View()
+	for _, s := range v {
+		if s.Labels.PID == "10" {
+			t.Fatalf("pid 10 series remains after evict: %+v", s)
+		}
+	}
+	if find(v, collector.KindSyscall, collector.Labels{Comm: "a", PID: "11", Syscall: "read"}) == nil {
+		t.Fatalf("pid 11 series lost: %+v", v)
+	}
+}
+
+// grow returns snapshots where tgid's count increases at the given poll
+// indexes and stays flat otherwise.
+func grow(t *testing.T, cm map[uint32]string, n int, active map[uint32][]int) []model.Snapshot {
+	out := make([]model.Snapshot, n)
+	cur := map[uint32]uint64{}
+	for i := 0; i < n; i++ {
+		for tg, polls := range active {
+			for _, p := range polls {
+				if p == i {
+					cur[tg]++
+				}
+			}
+		}
+		counts := map[uint32]uint64{}
+		for tg, v := range cur {
+			counts[tg] = v
+		}
+		out[i] = snap(t, cm, counts)
+	}
+	return out
+}
+
+func TestCommSeriesAgedOut(t *testing.T) {
+	cm := map[uint32]string{10: "a", 11: "b"}
+	// a: active only at poll 0. b: active at polls 0 and 2.
+	src := &fakeSrc{snaps: grow(t, cm, 5, map[uint32][]int{10: {0}, 11: {0, 2}})}
+	c, ck := newC(src, collector.Options{StaleTTL: time.Minute})
+	la := collector.Labels{Comm: "a", Syscall: "read"}
+	lb := collector.Labels{Comm: "b", Syscall: "read"}
+
+	c.Poll() // t0: both active
+	ck.t = ck.t.Add(5 * time.Minute)
+	c.Poll() // idle 5m: kept
+	if find(c.View(), collector.KindSyscall, la) == nil {
+		t.Fatal("a aged out before 10x TTL")
+	}
+	ck.t = ck.t.Add(4 * time.Minute)
+	c.Poll() // t0+9m: b active again
+	ck.t = ck.t.Add(time.Minute + time.Second)
+	c.Poll() // t0+10m1s: a idle > 10x TTL, b idle 1m1s
+	v := c.View()
+	if find(v, collector.KindSyscall, la) != nil {
+		t.Fatalf("a not aged out after 10x TTL idle: %+v", v)
+	}
+	if s := find(v, collector.KindSyscall, lb); s == nil || s.Total.Count != 2 {
+		t.Fatalf("b should be kept by its recent activity: %+v", v)
+	}
+	ck.t = ck.t.Add(9 * time.Minute)
+	c.Poll() // b idle 10m1s
+	if find(c.View(), collector.KindSyscall, lb) != nil {
+		t.Fatalf("b not aged out: %+v", c.View())
+	}
+}
+
+func TestSpecialSeriesNeverAgedOut(t *testing.T) {
+	s := snap(t, nil, nil)
+	s.Retrans[0] = 2
+	s.Dropped["sys_hist"] = 1
+	src := &fakeSrc{snaps: []model.Snapshot{s}}
+	c, ck := newC(src, collector.Options{StaleTTL: time.Minute, MaxSeries: 1})
+	c.Poll()
+	ck.t = ck.t.Add(time.Hour)
+	c.Poll()
+	v := c.View()
+	if find(v, collector.KindRetrans, collector.Labels{Comm: "[unattributed]"}) == nil ||
+		find(v, collector.KindDropped, collector.Labels{Map: "sys_hist"}) == nil {
+		t.Fatalf("special series aged out: %+v", v)
+	}
+}
+
+func TestCapSlotFreedAfterAgeOut(t *testing.T) {
+	cm := map[uint32]string{1: "a", 2: "b", 3: "c"}
+	// a, b active at poll 0; b again at 1; c appears at poll 2.
+	src := &fakeSrc{snaps: grow(t, cm, 3, map[uint32][]int{1: {0}, 2: {0, 1}, 3: {2}})}
+	c, ck := newC(src, collector.Options{StaleTTL: time.Minute, MaxSeries: 2})
+	c.Poll()
+	ck.t = ck.t.Add(10*time.Minute + time.Second)
+	c.Poll() // a ages out, freeing a slot
+	c.Poll()
+	v := c.View()
+	if find(v, collector.KindSyscall, collector.Labels{Comm: "c", Syscall: "read"}) == nil ||
+		find(v, collector.KindSyscall, collector.Labels{Comm: "[other]", Syscall: "read"}) != nil {
+		t.Fatalf("c should take the freed slot: %+v", v)
+	}
+}
