@@ -59,15 +59,29 @@ func (e *exporter) Collect(ch chan<- prometheus.Metric) {
 		case collector.KindRTT:
 			ch <- hist(e.rtt, s, l)
 		case collector.KindRetrans:
-			ch <- prometheus.MustNewConstMetric(e.retrans, prometheus.CounterValue, float64(s.Counter), l...)
+			ch <- counter(e.retrans, s.Counter, l)
 		case collector.KindConnectFail:
-			ch <- prometheus.MustNewConstMetric(e.connectFail, prometheus.CounterValue, float64(s.Counter), l...)
+			ch <- counter(e.connectFail, s.Counter, l)
 		case collector.KindDropped:
-			ch <- prometheus.MustNewConstMetric(e.dropped, prometheus.CounterValue, float64(s.Counter), s.Labels.Map)
+			ch <- counter(e.dropped, s.Counter, []string{s.Labels.Map})
 		}
 	}
 }
 
+// hist and counter never panic: a bad label (e.g. invalid UTF-8) yields an
+// invalid metric that fails only that series' scrape, not the agent.
 func hist(d *prometheus.Desc, s collector.Series, l []string) prometheus.Metric {
-	return prometheus.MustNewConstHistogram(d, s.Total.Count, s.Total.SumSeconds(), s.Total.PromBuckets(), l...)
+	m, err := prometheus.NewConstHistogram(d, s.Total.Count, s.Total.SumSeconds(), s.Total.PromBuckets(), l...)
+	if err != nil {
+		return prometheus.NewInvalidMetric(d, err)
+	}
+	return m
+}
+
+func counter(d *prometheus.Desc, v uint64, l []string) prometheus.Metric {
+	m, err := prometheus.NewConstMetric(d, prometheus.CounterValue, float64(v), l...)
+	if err != nil {
+		return prometheus.NewInvalidMetric(d, err)
+	}
+	return m
 }

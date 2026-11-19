@@ -1,7 +1,6 @@
 package bpf
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 
@@ -191,11 +190,7 @@ func (p *Probes) Read() (model.Snapshot, error) {
 	var comm [commLen]byte
 	cit := p.maps.Comms.Iterate()
 	for cit.Next(&tgid, &comm) {
-		n := bytes.IndexByte(comm[:], 0)
-		if n < 0 {
-			n = len(comm)
-		}
-		s.Comms[tgid] = string(comm[:n])
+		s.Comms[tgid] = sanitizeComm(comm[:])
 	}
 	if err := cit.Err(); err != nil {
 		return s, fmt.Errorf("read comms: %w", err)

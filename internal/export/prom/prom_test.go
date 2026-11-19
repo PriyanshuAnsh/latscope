@@ -63,3 +63,23 @@ func TestPerPIDLabel(t *testing.T) {
 		t.Fatalf("no pid label:\n%s", out)
 	}
 }
+
+func TestInvalidLabelDoesNotPanic(t *testing.T) {
+	var h model.Hist
+	h.Buckets[11], h.Count, h.SumNs = 1, 1, 1000
+	view := func() []collector.Series {
+		return []collector.Series{
+			{Kind: collector.KindSyscall, Labels: collector.Labels{Comm: "\xff", Syscall: "read"}, Total: h},
+			{Kind: collector.KindRetrans, Labels: collector.Labels{Comm: "\xff"}, Counter: 1},
+			{Kind: collector.KindRetrans, Labels: collector.Labels{Comm: "ok"}, Counter: 7},
+		}
+	}
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(New(view, false))
+	rec := httptest.NewRecorder()
+	promhttp.HandlerFor(reg, promhttp.HandlerOpts{ErrorHandling: promhttp.ContinueOnError}).
+		ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	if !strings.Contains(rec.Body.String(), `latscope_tcp_retransmits_total{comm="ok"} 7`) {
+		t.Fatalf("valid series missing:\n%s", rec.Body.String())
+	}
+}
