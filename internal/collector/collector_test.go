@@ -145,13 +145,25 @@ func TestExitedProcessKeepsTotal(t *testing.T) {
 
 func TestCardinalityOverflow(t *testing.T) {
 	cm := map[uint32]string{1: "a", 2: "b", 3: "c"}
-	src := &fakeSrc{snaps: []model.Snapshot{snap(t, cm, map[uint32]uint64{1: 1, 2: 1, 3: 5})}}
+	two := map[uint32]uint64{1: 1, 2: 1}
+	three := map[uint32]uint64{1: 1, 2: 1, 3: 5}
+	src := &fakeSrc{snaps: []model.Snapshot{snap(t, cm, two), snap(t, cm, three), snap(t, cm, three)}}
 	c, _ := newC(src, collector.Options{MaxSeries: 2})
-	c.Poll()
-	v := c.View()
-	o := find(v, collector.KindSyscall, collector.Labels{Comm: "[other]", Syscall: "read"})
-	if o == nil || o.Total.Count != 5 {
-		t.Fatalf("%+v", v)
+	for i := 0; i < 3; i++ {
+		if err := c.Poll(); err != nil {
+			t.Fatal(err)
+		}
+		v := c.View()
+		if i == 0 {
+			if len(v) != 2 || find(v, collector.KindSyscall, collector.Labels{Comm: "[other]", Syscall: "read"}) != nil {
+				t.Fatalf("poll 1: %+v", v)
+			}
+			continue
+		}
+		o := find(v, collector.KindSyscall, collector.Labels{Comm: "[other]", Syscall: "read"})
+		if len(v) != 3 || o == nil || o.Total.Count != 5 {
+			t.Fatalf("poll %d: %+v", i+1, v)
+		}
 	}
 }
 
@@ -239,7 +251,7 @@ func TestEvictThenPidReuseCountsFull(t *testing.T) {
 		snap(t, cm, map[uint32]uint64{10: 100}),
 		snap(t, cm, map[uint32]uint64{10: 100}),
 		snap(t, cm, map[uint32]uint64{10: 100}),
-		snap(t, cm, map[uint32]uint64{10: 4}), // new process, same tgid, from zero
+		snap(t, cm, map[uint32]uint64{10: 150}), // new process, same tgid, from zero; > old so only a dropped prev gives full count
 	}}
 	alive := false
 	c, ck := newC(evictSrc{src}, collector.Options{StaleTTL: time.Minute, Alive: func(uint32) bool { return alive }})
@@ -249,7 +261,7 @@ func TestEvictThenPidReuseCountsFull(t *testing.T) {
 	c.Poll() // evicts
 	alive = true
 	c.Poll()
-	if s := c.View()[0]; s.Total.Count != 104 {
+	if s := c.View()[0]; s.Total.Count != 250 {
 		t.Fatalf("%+v", s)
 	}
 }
