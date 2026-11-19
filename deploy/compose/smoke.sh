@@ -47,7 +47,7 @@ wait_for "syscall latency for slowdisk (dd)" 'latscope_syscall_latency_seconds_c
 if docker compose logs latscope 2>&1 | grep -q 'fentry unavailable'; then
   echo "WARN: fentry unavailable, skipping TCP RTT assertion" >&2
 elif docker compose logs flakynet 2>&1 | grep -q 'netem unavailable'; then
-  echo "WARN: netem unavailable, TCP RTT assertion still attempted" >&2
+  echo "WARN: netem unavailable; RTT still asserted (does not require fault injection)" >&2
   wait_for "tcp rtt for flakynet" 'latscope_tcp_rtt_seconds_count{comm=~"curl|httpd|nginx|busybox"}'
 else
   wait_for "tcp rtt for flakynet" 'latscope_tcp_rtt_seconds_count{comm=~"curl|httpd|nginx|busybox"}'
