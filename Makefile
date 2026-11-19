@@ -4,6 +4,8 @@ PLATFORMS ?=
 IMG ?= latscope:$(VERSION)
 COMPOSE := docker compose -f deploy/compose/docker-compose.yml
 DEV_IMG := latscope-dev
+# Pinned-clang generator image, shared with CI's generate-check.
+GEN_IMG := latscope-gen
 HOST_UID := $(shell id -u)
 HOST_GID := $(shell id -g)
 # Named volumes cache Go modules/builds across dev-container runs.
@@ -17,7 +19,7 @@ RUN_DEV := docker run --rm --privileged --pid=host \
 # to the host user so Linux hosts don't end up with root-owned sources.
 FIX_OWNER := chown -R $(HOST_UID):$(HOST_GID) internal/bpf
 
-.PHONY: build test devimg generate itest shell vmlinux image demo demo-down smoke bench
+.PHONY: build test devimg genimg generate itest shell vmlinux image demo demo-down smoke bench
 
 build:
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) go build -ldflags "-X main.version=$(VERSION)" -o bin/latscope ./cmd/latscope
@@ -28,10 +30,16 @@ test:
 devimg:
 	docker build -t $(DEV_IMG) -f deploy/Dockerfile.dev deploy
 
-# Runs bpf2go (clang) inside the dev container; generated *_bpfel.{go,o}
-# are committed so plain `go build` works without clang.
-generate:
-	$(RUN_DEV) $(DEV_IMG) sh -c 'go generate ./... && $(FIX_OWNER)'
+genimg:
+	docker build -t $(GEN_IMG) -f deploy/Dockerfile.gen deploy
+
+# Runs bpf2go with the pinned clang of deploy/Dockerfile.gen (the image CI
+# uses), so output is byte-identical to CI's. Generated *_bpfel.{go,o} are
+# committed so plain `go build` works without clang.
+generate: genimg
+	docker run --rm -v latscope-gomod:/go/pkg/mod -v latscope-gocache:/root/.cache/go-build \
+		-v $(CURDIR):/src -w /src $(GEN_IMG) \
+		sh -c 'git config --global --add safe.directory /src && go generate ./internal/bpf/... && $(FIX_OWNER)'
 
 # -p 1: TCP tests put netem on lo, which affects every package's loopback
 # traffic in the container network namespace; run packages serially.
