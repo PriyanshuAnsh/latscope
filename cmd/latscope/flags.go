@@ -22,6 +22,7 @@ type probeFlags struct {
 	syscalls          string
 	noTCP, noSyscalls bool
 	maxEntries        uint32
+	maxSeries         int // collector cardinality cap (shared by run and top)
 }
 
 func (f *probeFlags) register(cmd *cobra.Command) {
@@ -33,6 +34,7 @@ func (f *probeFlags) register(cmd *cobra.Command) {
 	fl.BoolVar(&f.noTCP, "no-tcp", false, "disable TCP probes")
 	fl.BoolVar(&f.noSyscalls, "no-syscalls", false, "disable syscall probes")
 	fl.Uint32Var(&f.maxEntries, "max-entries", 10240, "capacity of the sized BPF maps")
+	fl.IntVar(&f.maxSeries, "max-series", 5000, "maximum number of series kept")
 }
 
 // config validates the flags and builds the probe configuration.
@@ -43,6 +45,9 @@ func (f *probeFlags) config() (bpf.Config, error) {
 		EnableSyscalls: !f.noSyscalls,
 		EnableTCP:      !f.noTCP,
 		MaxEntries:     f.maxEntries,
+	}
+	if f.noTCP && f.noSyscalls {
+		return cfg, errors.New("nothing to trace: both --no-tcp and --no-syscalls set")
 	}
 	if f.syscalls != "" {
 		for _, name := range strings.Split(f.syscalls, ",") {
@@ -55,7 +60,7 @@ func (f *probeFlags) config() (bpf.Config, error) {
 		}
 	}
 	if f.cgroup != "" {
-		id, err := cgroupID(f.cgroup)
+		id, err := cgroupIDAt(cgroupRoot, f.cgroup)
 		if err != nil {
 			return cfg, err
 		}
@@ -64,19 +69,20 @@ func (f *probeFlags) config() (bpf.Config, error) {
 	return cfg, nil
 }
 
-// cgroupID resolves a cgroup v2 directory (absolute under /sys/fs/cgroup,
-// or relative to it) to its id, which is the directory's inode number.
-func cgroupID(path string) (uint64, error) {
+// cgroupIDAt resolves a cgroup v2 directory (absolute under root, or
+// relative to it) to its id, which is the directory's inode number.
+func cgroupIDAt(root, path string) (uint64, error) {
 	var st unix.Stat_t
-	if err := unix.Stat(filepath.Join(cgroupRoot, "cgroup.controllers"), &st); err != nil {
-		return 0, errors.New("cgroup v2 required")
+	if err := unix.Stat(filepath.Join(root, "cgroup.controllers"), &st); err != nil {
+		return 0, fmt.Errorf("cgroup v2 required (no %s): %w", filepath.Join(root, "cgroup.controllers"), err)
 	}
+	root = filepath.Clean(root)
 	if !filepath.IsAbs(path) {
-		path = filepath.Join(cgroupRoot, path)
+		path = filepath.Join(root, path)
 	}
 	path = filepath.Clean(path)
-	if path != cgroupRoot && !strings.HasPrefix(path, cgroupRoot+"/") {
-		return 0, fmt.Errorf("cgroup %q is not under %s", path, cgroupRoot)
+	if path != root && !strings.HasPrefix(path, root+"/") {
+		return 0, fmt.Errorf("cgroup %q is not under %s", path, root)
 	}
 	if err := unix.Stat(path, &st); err != nil {
 		return 0, fmt.Errorf("stat cgroup %q: %w", path, err)
