@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 )
 
@@ -24,5 +25,16 @@ func TestVersionRejectsArgs(t *testing.T) {
 	cmd.SetArgs([]string{"version", "extra"})
 	if err := cmd.Execute(); err == nil {
 		t.Fatal("expected error for extra positional arg")
+	}
+}
+
+func TestUnknownSyscallFlag(t *testing.T) {
+	cmd := newRootCmd()
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"run", "--syscalls=read,bogus"})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), `unknown syscall "bogus"`) {
+		t.Fatalf("got %v", err)
 	}
 }

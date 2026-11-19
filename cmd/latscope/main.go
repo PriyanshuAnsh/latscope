@@ -25,6 +25,7 @@ func newRootCmd() *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "latscope %s\n", version)
 		},
 	})
+	root.AddCommand(newRunCmd())
 	return root
 }
 
