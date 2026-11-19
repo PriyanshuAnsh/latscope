@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"os"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/rlimit"
+	"golang.org/x/sys/unix"
 
 	"github.com/PriyanshuAnsh/latscope/internal/model"
 )
@@ -150,8 +150,16 @@ func (p *Probes) configure(f latscopeFilter, allowIDs []uint32) error {
 	return nil
 }
 
+// wrapPerm marks missing-privilege failures (EPERM) as ErrPermission.
+// Verifier rejections pass through unchanged: they often carry EACCES (or
+// even EPERM) but are program bugs, not missing privileges, and callers need
+// the verifier log (%+v).
 func wrapPerm(err error) error {
-	if errors.Is(err, os.ErrPermission) {
+	var verr *ebpf.VerifierError
+	if err == nil || errors.As(err, &verr) {
+		return err
+	}
+	if errors.Is(err, unix.EPERM) {
 		return fmt.Errorf("%w: %w", ErrPermission, err)
 	}
 	return err
