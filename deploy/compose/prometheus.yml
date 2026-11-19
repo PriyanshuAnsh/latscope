@@ -1,0 +1,6 @@
+global:
+  scrape_interval: 5s
+scrape_configs:
+  - job_name: latscope
+    static_configs:
+      - targets: ["latscope:9090"]

@@ -1,5 +1,8 @@
 ARCH ?= $(shell go env GOARCH)
-VERSION ?= dev
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+PLATFORMS ?=
+IMG ?= latscope:$(VERSION)
+COMPOSE := docker compose -f deploy/compose/docker-compose.yml
 DEV_IMG := latscope-dev
 HOST_UID := $(shell id -u)
 HOST_GID := $(shell id -g)
@@ -14,7 +17,7 @@ RUN_DEV := docker run --rm --privileged --pid=host \
 # to the host user so Linux hosts don't end up with root-owned sources.
 FIX_OWNER := chown -R $(HOST_UID):$(HOST_GID) internal/bpf
 
-.PHONY: build test devimg generate itest shell vmlinux
+.PHONY: build test devimg generate itest shell vmlinux image demo demo-down smoke
 
 build:
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) go build -ldflags "-X main.version=$(VERSION)" -o bin/latscope ./cmd/latscope
@@ -42,3 +45,23 @@ shell:
 vmlinux:
 	mkdir -p internal/bpf/c
 	$(RUN_DEV) --user $(HOST_UID):$(HOST_GID) $(DEV_IMG) sh -c 'bpftool btf dump file /sys/kernel/btf/vmlinux format c > internal/bpf/c/vmlinux.h'
+
+# Release image. Host arch by default; PLATFORMS=linux/amd64,linux/arm64 uses
+# buildx (needs a docker-container builder: `docker buildx create --use`;
+# multi-platform results can't be loaded locally, so they are not --load'ed).
+image:
+ifeq ($(PLATFORMS),)
+	docker build -f deploy/Dockerfile --build-arg VERSION=$(VERSION) -t $(IMG) .
+else
+	docker buildx build -f deploy/Dockerfile --build-arg VERSION=$(VERSION) --platform $(PLATFORMS) -t $(IMG) .
+endif
+
+demo:
+	$(COMPOSE) up -d --build
+	@echo "Grafana: http://localhost:3000  Prometheus: http://localhost:9091  metrics: http://localhost:9090/metrics"
+
+demo-down:
+	$(COMPOSE) down -v
+
+smoke:
+	deploy/compose/smoke.sh
