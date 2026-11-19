@@ -1,0 +1,5 @@
+FROM golang:1.26-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    clang llvm libbpf-dev bpftool iproute2 linux-perf curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
