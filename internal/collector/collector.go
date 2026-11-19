@@ -60,7 +60,7 @@ type Options struct {
 	MaxSeries int // <=0 means unlimited
 	// StaleTTL is how long a dead tgid's state is kept before eviction. In
 	// comm mode, series idle for more than ageOutFactor*StaleTTL are also
-	// removed (0 disables both).
+	// removed (<= 0 disables age-out).
 	StaleTTL time.Duration
 	Alive    func(tgid uint32) bool // default: /proc/<tgid> exists
 	Now      func() time.Time
