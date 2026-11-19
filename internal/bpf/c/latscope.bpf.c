@@ -4,6 +4,6 @@
 #include "common.h"
 
 #include "syscalls.bpf.c"
-/* Task 6: #include "tcp.bpf.c" */
+#include "tcp.bpf.c"
 
 char LICENSE[] SEC("license") = "GPL";

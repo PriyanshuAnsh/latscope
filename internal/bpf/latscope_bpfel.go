@@ -30,6 +30,12 @@ type latscopeHist struct {
 	SumNs   uint64
 }
 
+type latscopeOwner struct {
+	_    structs.HostLayout
+	Tgid uint32
+	Comm [16]int8
+}
+
 type latscopeStartVal struct {
 	_  structs.HostLayout
 	Ts uint64
@@ -47,15 +53,26 @@ type latscopeSysKey struct {
 //
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
-	latscopeMapAllow            = "allow"
-	latscopeMapComms            = "comms"
-	latscopeMapDropped          = "dropped"
-	latscopeMapFilterCfg        = "filter_cfg"
-	latscopeMapStart            = "start"
-	latscopeMapSysHist          = "sys_hist"
-	latscopeProgHandleSchedExit = "handle_sched_exit"
-	latscopeProgHandleSysEnter  = "handle_sys_enter"
-	latscopeProgHandleSysExit   = "handle_sys_exit"
+	latscopeMapAllow                    = "allow"
+	latscopeMapComms                    = "comms"
+	latscopeMapConnectStart             = "connect_start"
+	latscopeMapDropped                  = "dropped"
+	latscopeMapFilterCfg                = "filter_cfg"
+	latscopeMapOwner                    = "owner"
+	latscopeMapRttLast                  = "rtt_last"
+	latscopeMapStart                    = "start"
+	latscopeMapSysHist                  = "sys_hist"
+	latscopeMapTcpConnectFail           = "tcp_connect_fail"
+	latscopeMapTcpConnectHist           = "tcp_connect_hist"
+	latscopeMapTcpRetrans               = "tcp_retrans"
+	latscopeMapTcpRttHist               = "tcp_rtt_hist"
+	latscopeProgHandleInetCskAccept     = "handle_inet_csk_accept"
+	latscopeProgHandleInetSockSetState  = "handle_inet_sock_set_state"
+	latscopeProgHandleSchedExit         = "handle_sched_exit"
+	latscopeProgHandleSysEnter          = "handle_sys_enter"
+	latscopeProgHandleSysExit           = "handle_sys_exit"
+	latscopeProgHandleTcpRcvEstablished = "handle_tcp_rcv_established"
+	latscopeProgHandleTcpRetransmitSkb  = "handle_tcp_retransmit_skb"
 )
 
 // loadLatscope returns the embedded CollectionSpec for latscope.
@@ -100,21 +117,32 @@ type latscopeSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type latscopeProgramSpecs struct {
-	HandleSchedExit *ebpf.ProgramSpec `ebpf:"handle_sched_exit"`
-	HandleSysEnter  *ebpf.ProgramSpec `ebpf:"handle_sys_enter"`
-	HandleSysExit   *ebpf.ProgramSpec `ebpf:"handle_sys_exit"`
+	HandleInetCskAccept     *ebpf.ProgramSpec `ebpf:"handle_inet_csk_accept"`
+	HandleInetSockSetState  *ebpf.ProgramSpec `ebpf:"handle_inet_sock_set_state"`
+	HandleSchedExit         *ebpf.ProgramSpec `ebpf:"handle_sched_exit"`
+	HandleSysEnter          *ebpf.ProgramSpec `ebpf:"handle_sys_enter"`
+	HandleSysExit           *ebpf.ProgramSpec `ebpf:"handle_sys_exit"`
+	HandleTcpRcvEstablished *ebpf.ProgramSpec `ebpf:"handle_tcp_rcv_established"`
+	HandleTcpRetransmitSkb  *ebpf.ProgramSpec `ebpf:"handle_tcp_retransmit_skb"`
 }
 
 // latscopeMapSpecs contains maps before they are loaded into the kernel.
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type latscopeMapSpecs struct {
-	Allow     *ebpf.MapSpec `ebpf:"allow"`
-	Comms     *ebpf.MapSpec `ebpf:"comms"`
-	Dropped   *ebpf.MapSpec `ebpf:"dropped"`
-	FilterCfg *ebpf.MapSpec `ebpf:"filter_cfg"`
-	Start     *ebpf.MapSpec `ebpf:"start"`
-	SysHist   *ebpf.MapSpec `ebpf:"sys_hist"`
+	Allow          *ebpf.MapSpec `ebpf:"allow"`
+	Comms          *ebpf.MapSpec `ebpf:"comms"`
+	ConnectStart   *ebpf.MapSpec `ebpf:"connect_start"`
+	Dropped        *ebpf.MapSpec `ebpf:"dropped"`
+	FilterCfg      *ebpf.MapSpec `ebpf:"filter_cfg"`
+	Owner          *ebpf.MapSpec `ebpf:"owner"`
+	RttLast        *ebpf.MapSpec `ebpf:"rtt_last"`
+	Start          *ebpf.MapSpec `ebpf:"start"`
+	SysHist        *ebpf.MapSpec `ebpf:"sys_hist"`
+	TcpConnectFail *ebpf.MapSpec `ebpf:"tcp_connect_fail"`
+	TcpConnectHist *ebpf.MapSpec `ebpf:"tcp_connect_hist"`
+	TcpRetrans     *ebpf.MapSpec `ebpf:"tcp_retrans"`
+	TcpRttHist     *ebpf.MapSpec `ebpf:"tcp_rtt_hist"`
 }
 
 // latscopeVariableSpecs contains global variables before they are loaded into the kernel.
@@ -143,22 +171,36 @@ func (o *latscopeObjects) Close() error {
 //
 // It can be passed to loadLatscopeObjects or ebpf.CollectionSpec.LoadAndAssign.
 type latscopeMaps struct {
-	Allow     *ebpf.Map `ebpf:"allow"`
-	Comms     *ebpf.Map `ebpf:"comms"`
-	Dropped   *ebpf.Map `ebpf:"dropped"`
-	FilterCfg *ebpf.Map `ebpf:"filter_cfg"`
-	Start     *ebpf.Map `ebpf:"start"`
-	SysHist   *ebpf.Map `ebpf:"sys_hist"`
+	Allow          *ebpf.Map `ebpf:"allow"`
+	Comms          *ebpf.Map `ebpf:"comms"`
+	ConnectStart   *ebpf.Map `ebpf:"connect_start"`
+	Dropped        *ebpf.Map `ebpf:"dropped"`
+	FilterCfg      *ebpf.Map `ebpf:"filter_cfg"`
+	Owner          *ebpf.Map `ebpf:"owner"`
+	RttLast        *ebpf.Map `ebpf:"rtt_last"`
+	Start          *ebpf.Map `ebpf:"start"`
+	SysHist        *ebpf.Map `ebpf:"sys_hist"`
+	TcpConnectFail *ebpf.Map `ebpf:"tcp_connect_fail"`
+	TcpConnectHist *ebpf.Map `ebpf:"tcp_connect_hist"`
+	TcpRetrans     *ebpf.Map `ebpf:"tcp_retrans"`
+	TcpRttHist     *ebpf.Map `ebpf:"tcp_rtt_hist"`
 }
 
 func (m *latscopeMaps) Close() error {
 	return _LatscopeClose(
 		m.Allow,
 		m.Comms,
+		m.ConnectStart,
 		m.Dropped,
 		m.FilterCfg,
+		m.Owner,
+		m.RttLast,
 		m.Start,
 		m.SysHist,
+		m.TcpConnectFail,
+		m.TcpConnectHist,
+		m.TcpRetrans,
+		m.TcpRttHist,
 	)
 }
 
@@ -172,16 +214,24 @@ type latscopeVariables struct {
 //
 // It can be passed to loadLatscopeObjects or ebpf.CollectionSpec.LoadAndAssign.
 type latscopePrograms struct {
-	HandleSchedExit *ebpf.Program `ebpf:"handle_sched_exit"`
-	HandleSysEnter  *ebpf.Program `ebpf:"handle_sys_enter"`
-	HandleSysExit   *ebpf.Program `ebpf:"handle_sys_exit"`
+	HandleInetCskAccept     *ebpf.Program `ebpf:"handle_inet_csk_accept"`
+	HandleInetSockSetState  *ebpf.Program `ebpf:"handle_inet_sock_set_state"`
+	HandleSchedExit         *ebpf.Program `ebpf:"handle_sched_exit"`
+	HandleSysEnter          *ebpf.Program `ebpf:"handle_sys_enter"`
+	HandleSysExit           *ebpf.Program `ebpf:"handle_sys_exit"`
+	HandleTcpRcvEstablished *ebpf.Program `ebpf:"handle_tcp_rcv_established"`
+	HandleTcpRetransmitSkb  *ebpf.Program `ebpf:"handle_tcp_retransmit_skb"`
 }
 
 func (p *latscopePrograms) Close() error {
 	return _LatscopeClose(
+		p.HandleInetCskAccept,
+		p.HandleInetSockSetState,
 		p.HandleSchedExit,
 		p.HandleSysEnter,
 		p.HandleSysExit,
+		p.HandleTcpRcvEstablished,
+		p.HandleTcpRetransmitSkb,
 	)
 }
 

@@ -3,6 +3,7 @@ package bpf
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
@@ -28,7 +29,28 @@ const (
 var dropNames = [...]string{"start", "sys_hist", "comms", "owner", "connect_start", "rtt_last", "tcp_hist"}
 
 // Program names in latscope.bpf.c, grouped by feature.
-var syscallProgs = []string{"handle_sys_enter", "handle_sys_exit", "handle_sched_exit"}
+var (
+	syscallProgs = []string{"handle_sys_enter", "handle_sys_exit", "handle_sched_exit"}
+	tcpProgs     = []string{"handle_inet_sock_set_state", "handle_tcp_retransmit_skb"}
+	// fentryProgs need BPF trampolines (fentry/fexit). They are loaded as a
+	// separate collection sharing the main maps, so kernels without
+	// trampoline support still load everything else.
+	fentryProgs = []string{"handle_inet_csk_accept", "handle_tcp_rcv_established"}
+)
+
+// sizedMaps get Config.MaxEntries.
+var sizedMaps = []string{
+	"start", "sys_hist", "comms",
+	"owner", "connect_start", "rtt_last",
+	"tcp_connect_hist", "tcp_rtt_hist", "tcp_retrans", "tcp_connect_fail",
+}
+
+// fentryWarning is logged once, by Load, when TCP is enabled but the
+// fentry/fexit programs are not active.
+const fentryWarning = "fentry unavailable: RTT and accept-side attribution disabled"
+
+// errFentryDisabled is the fentryErr reason when Config.DisableFentry is set.
+var errFentryDisabled = errors.New("disabled by config")
 
 // Config selects what to trace and how.
 type Config struct {
@@ -47,10 +69,12 @@ type Features struct{ RTT, Accept bool }
 
 // Probes owns the loaded eBPF objects and their attachments.
 type Probes struct {
-	maps     latscopeMaps
-	coll     *ebpf.Collection // programs (unassigned leftovers)
-	links    []link.Link
-	features Features
+	maps      latscopeMaps
+	coll      *ebpf.Collection // programs (unassigned leftovers)
+	fcoll     *ebpf.Collection // fentry/fexit programs; nil if not active
+	links     []link.Link
+	features  Features
+	fentryErr error // why fentry/fexit programs are not active (nil if they are)
 }
 
 // Load loads, configures and attaches the eBPF programs selected by cfg.
@@ -71,7 +95,7 @@ func Load(cfg Config) (*Probes, error) {
 	if maxEntries == 0 {
 		maxEntries = DefaultMaxEntries
 	}
-	for _, name := range []string{"start", "sys_hist", "comms"} {
+	for _, name := range sizedMaps {
 		spec.Maps[name].MaxEntries = maxEntries
 	}
 	if !cfg.EnableSyscalls {
@@ -79,14 +103,34 @@ func Load(cfg Config) (*Probes, error) {
 			delete(spec.Programs, name)
 		}
 	}
-	// TCP (Task 6): set map sizes, drop fentry programs when DisableFentry
-	// or unsupported, and record availability in Features.
+	// Split off the fentry/fexit programs before loading: on kernels
+	// without trampolines they would fail the whole collection.
+	var fspec *ebpf.CollectionSpec
+	if cfg.EnableTCP && !cfg.DisableFentry {
+		fspec = spec.Copy()
+		fspec.Programs = map[string]*ebpf.ProgramSpec{}
+		for _, name := range fentryProgs {
+			fspec.Programs[name] = spec.Programs[name]
+		}
+	}
+	for _, name := range fentryProgs {
+		delete(spec.Programs, name)
+	}
+	if !cfg.EnableTCP {
+		for _, name := range tcpProgs {
+			delete(spec.Programs, name)
+		}
+	}
 
 	coll, err := ebpf.NewCollection(spec)
 	if err != nil {
 		return nil, wrapPerm(fmt.Errorf("load bpf objects: %w", err))
 	}
 	p := &Probes{coll: coll}
+	if fspec != nil {
+		// Before Assign, which moves the maps out of coll.Maps.
+		p.fcoll, p.fentryErr = loadFentry(fspec, coll.Maps)
+	}
 	if err := coll.Assign(&p.maps); err != nil {
 		p.Close()
 		return nil, fmt.Errorf("assign bpf maps: %w", err)
@@ -96,22 +140,75 @@ func Load(cfg Config) (*Probes, error) {
 		return nil, err
 	}
 
+	var tps []struct{ group, name, prog string }
 	if cfg.EnableSyscalls {
-		for _, tp := range []struct{ group, name, prog string }{
+		tps = append(tps, []struct{ group, name, prog string }{
 			{"sched", "sched_process_exit", "handle_sched_exit"},
 			{"raw_syscalls", "sys_exit", "handle_sys_exit"},
 			{"raw_syscalls", "sys_enter", "handle_sys_enter"},
-		} {
-			l, err := link.Tracepoint(tp.group, tp.name, coll.Programs[tp.prog], nil)
-			if err != nil {
-				p.Close()
-				return nil, wrapPerm(fmt.Errorf("attach %s/%s: %w", tp.group, tp.name, err))
+		}...)
+	}
+	if cfg.EnableTCP {
+		tps = append(tps, []struct{ group, name, prog string }{
+			{"sock", "inet_sock_set_state", "handle_inet_sock_set_state"},
+			{"tcp", "tcp_retransmit_skb", "handle_tcp_retransmit_skb"},
+		}...)
+	}
+	for _, tp := range tps {
+		l, err := link.Tracepoint(tp.group, tp.name, coll.Programs[tp.prog], nil)
+		if err != nil {
+			p.Close()
+			return nil, wrapPerm(fmt.Errorf("attach %s/%s: %w", tp.group, tp.name, err))
+		}
+		p.links = append(p.links, l)
+	}
+
+	if cfg.EnableTCP {
+		if cfg.DisableFentry {
+			p.fentryErr = errFentryDisabled
+		}
+		if p.fentryErr == nil {
+			p.fentryErr = p.attachFentry()
+		}
+		if p.fentryErr == nil {
+			p.features = Features{RTT: true, Accept: true}
+		} else {
+			if p.fcoll != nil {
+				p.fcoll.Close()
+				p.fcoll = nil
 			}
-			p.links = append(p.links, l)
+			slog.Warn(fentryWarning, "reason", p.fentryErr)
 		}
 	}
-	// TCP (Task 6): attach here when cfg.EnableTCP.
 	return p, nil
+}
+
+// loadFentry loads the fentry/fexit programs, reusing the already-created
+// maps of the main collection.
+func loadFentry(spec *ebpf.CollectionSpec, maps map[string]*ebpf.Map) (*ebpf.Collection, error) {
+	coll, err := ebpf.NewCollectionWithOptions(spec, ebpf.CollectionOptions{MapReplacements: maps})
+	if err != nil {
+		return nil, fmt.Errorf("load fentry programs: %w", err)
+	}
+	return coll, nil
+}
+
+// attachFentry attaches all fentry/fexit programs, or none: on error the
+// links created so far are closed.
+func (p *Probes) attachFentry() error {
+	var links []link.Link
+	for _, name := range fentryProgs {
+		l, err := link.AttachTracing(link.TracingOptions{Program: p.fcoll.Programs[name]})
+		if err != nil {
+			for _, l := range links {
+				l.Close()
+			}
+			return fmt.Errorf("attach %s: %w", name, err)
+		}
+		links = append(links, l)
+	}
+	p.links = append(p.links, links...)
+	return nil
 }
 
 func buildFilter(cfg Config) (latscopeFilter, []uint32, error) {
@@ -186,6 +283,33 @@ func (p *Probes) Read() (model.Snapshot, error) {
 		return s, fmt.Errorf("read sys_hist: %w", err)
 	}
 
+	for _, m := range []struct {
+		name string
+		m    *ebpf.Map
+		out  map[uint32]model.Hist
+	}{
+		{"tcp_connect_hist", p.maps.TcpConnectHist, s.Connect},
+		{"tcp_rtt_hist", p.maps.TcpRttHist, s.RTT},
+	} {
+		if err := readHists(m.m, m.out); err != nil {
+			return s, fmt.Errorf("read %s: %w", m.name, err)
+		}
+	}
+	for _, m := range []struct {
+		name string
+		m    *ebpf.Map
+		out  map[uint32]uint64
+	}{
+		{"tcp_retrans", p.maps.TcpRetrans, s.Retrans},
+		{"tcp_connect_fail", p.maps.TcpConnectFail, s.ConnectFail},
+	} {
+		if err := readCounters(m.m, m.out); err != nil {
+			return s, fmt.Errorf("read %s: %w", m.name, err)
+		}
+	}
+
+	// TCP owner registration also writes comms (in process context), so
+	// TCP-only tgids are covered even without syscall probes.
 	var tgid uint32
 	var comm [commLen]byte
 	cit := p.maps.Comms.Iterate()
@@ -206,8 +330,8 @@ func (p *Probes) Read() (model.Snapshot, error) {
 	return s, nil
 }
 
-// Evict deletes all kernel state keyed by the given tgids (sys_hist and comms
-// today; Task 6 adds the TCP maps here). Missing entries are ignored. Call it
+// Evict deletes all kernel state keyed by the given tgids (sys_hist, comms
+// and the per-tgid TCP maps). Missing entries are ignored. Call it
 // only after the final Read that should count these tgids.
 func (p *Probes) Evict(tgids []uint32) error {
 	if len(tgids) == 0 {
@@ -238,12 +362,49 @@ func (p *Probes) Evict(tgids []uint32) error {
 			errs = append(errs, fmt.Errorf("delete sys_hist: %w", err))
 		}
 	}
-	for t := range set {
-		if err := p.maps.Comms.Delete(t); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
-			errs = append(errs, fmt.Errorf("delete comms[%d]: %w", t, err))
+	for _, m := range []struct {
+		name string
+		m    *ebpf.Map
+	}{
+		{"comms", p.maps.Comms},
+		{"tcp_connect_hist", p.maps.TcpConnectHist},
+		{"tcp_rtt_hist", p.maps.TcpRttHist},
+		{"tcp_retrans", p.maps.TcpRetrans},
+		{"tcp_connect_fail", p.maps.TcpConnectFail},
+	} {
+		for t := range set {
+			if err := m.m.Delete(t); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+				errs = append(errs, fmt.Errorf("delete %s[%d]: %w", m.name, t, err))
+			}
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// readHists sums a tgid -> per-CPU struct hist map into out.
+func readHists(m *ebpf.Map, out map[uint32]model.Hist) error {
+	var tgid uint32
+	var vals []model.Hist
+	it := m.Iterate()
+	for it.Next(&tgid, &vals) {
+		out[tgid] = sumPerCPU(vals)
+	}
+	return it.Err()
+}
+
+// readCounters sums a tgid -> per-CPU u64 map into out.
+func readCounters(m *ebpf.Map, out map[uint32]uint64) error {
+	var tgid uint32
+	var vals []uint64
+	it := m.Iterate()
+	for it.Next(&tgid, &vals) {
+		var sum uint64
+		for _, v := range vals {
+			sum += v
+		}
+		out[tgid] = sum
+	}
+	return it.Err()
 }
 
 // Features reports which optional TCP capabilities are active.
@@ -260,6 +421,10 @@ func (p *Probes) Close() error {
 	if p.coll != nil {
 		p.coll.Close()
 		p.coll = nil
+	}
+	if p.fcoll != nil {
+		p.fcoll.Close()
+		p.fcoll = nil
 	}
 	return errors.Join(errs...)
 }

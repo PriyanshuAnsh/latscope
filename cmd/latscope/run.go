@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -47,7 +46,7 @@ func newRunCmd() *cobra.Command {
 			defer probes.Close()
 			return serve(probes, listen, interval, collector.Options{
 				PerPID: perPID, MaxSeries: maxSeries, StaleTTL: 60 * time.Second,
-			}, cfg)
+			})
 		},
 	}
 	pf.register(cmd)
@@ -58,12 +57,7 @@ func newRunCmd() *cobra.Command {
 	return cmd
 }
 
-func serve(probes *bpf.Probes, listen string, interval time.Duration, opts collector.Options, cfg bpf.Config) error {
-	if cfg.EnableTCP {
-		if f := probes.Features(); !f.RTT || !f.Accept {
-			slog.Warn("optional TCP features unavailable", "rtt", f.RTT, "accept", f.Accept)
-		}
-	}
+func serve(probes *bpf.Probes, listen string, interval time.Duration, opts collector.Options) error {
 	col := collector.New(probes, opts)
 
 	reg := prometheus.NewRegistry()

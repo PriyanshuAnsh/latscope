@@ -30,8 +30,10 @@ devimg:
 generate:
 	$(RUN_DEV) $(DEV_IMG) sh -c 'go generate ./... && $(FIX_OWNER)'
 
+# -p 1: TCP tests put netem on lo, which affects every package's loopback
+# traffic in the container network namespace; run packages serially.
 itest:
-	$(RUN_DEV) $(DEV_IMG) go test -tags integration -count=1 ./...
+	$(RUN_DEV) $(DEV_IMG) go test -tags integration -count=1 -p 1 ./...
 
 shell:
 	$(RUN_DEV) -it $(DEV_IMG) bash
