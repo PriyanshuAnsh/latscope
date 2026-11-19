@@ -38,11 +38,44 @@ var (
 	fentryProgs = []string{"handle_inet_csk_accept", "handle_tcp_rcv_established"}
 )
 
-// sizedMaps get Config.MaxEntries.
-var sizedMaps = []string{
-	"start", "sys_hist", "comms",
-	"owner", "connect_start", "rtt_last",
-	"tcp_connect_hist", "tcp_rtt_hist", "tcp_retrans", "tcp_connect_fail",
+// Sized maps, by feature. They get Config.MaxEntries (tcpHistMaps: a
+// quarter of it), or 1 when their feature is disabled: the preallocated
+// per-CPU hash maps cost MaxEntries x value size per possible CPU even
+// when no program uses them. comms is written by both features.
+var (
+	syscallMaps = []string{"start", "sys_hist"}
+	tcpMaps     = []string{"owner", "connect_start", "rtt_last", "tcp_retrans", "tcp_connect_fail"}
+	// tcpHistMaps are keyed by tgid only (one entry per process, not per
+	// process x syscall), so they need far fewer entries.
+	tcpHistMaps = []string{"tcp_connect_hist", "tcp_rtt_hist"}
+)
+
+// minTCPHistEntries is the floor for tcpHistMaps.
+const minTCPHistEntries = 1024
+
+// mapSizes returns MaxEntries for every sized map under cfg.
+func mapSizes(cfg Config) map[string]uint32 {
+	n := cfg.MaxEntries
+	if n == 0 {
+		n = DefaultMaxEntries
+	}
+	size := func(on bool, v uint32) uint32 {
+		if on {
+			return v
+		}
+		return 1
+	}
+	out := map[string]uint32{"comms": size(cfg.EnableSyscalls || cfg.EnableTCP, n)}
+	for _, name := range syscallMaps {
+		out[name] = size(cfg.EnableSyscalls, n)
+	}
+	for _, name := range tcpMaps {
+		out[name] = size(cfg.EnableTCP, n)
+	}
+	for _, name := range tcpHistMaps {
+		out[name] = size(cfg.EnableTCP, max(minTCPHistEntries, n/4))
+	}
+	return out
 }
 
 // fentryWarning is logged once, by Load, when TCP is enabled but the
@@ -91,12 +124,9 @@ func Load(cfg Config) (*Probes, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load bpf spec: %w", err)
 	}
-	maxEntries := cfg.MaxEntries
-	if maxEntries == 0 {
-		maxEntries = DefaultMaxEntries
-	}
-	for _, name := range sizedMaps {
-		spec.Maps[name].MaxEntries = maxEntries
+	// Before the fentry spec is copied below, so the shared maps match.
+	for name, n := range mapSizes(cfg) {
+		spec.Maps[name].MaxEntries = n
 	}
 	if !cfg.EnableSyscalls {
 		for _, name := range syscallProgs {
@@ -330,8 +360,8 @@ func (p *Probes) Read() (model.Snapshot, error) {
 	return s, nil
 }
 
-// Evict deletes all kernel state keyed by the given tgids (sys_hist, comms
-// and the per-tgid TCP maps). Missing entries are ignored. Call it
+// Evict deletes all kernel state keyed by the given tgids (sys_hist, comms,
+// the per-tgid TCP maps and owner entries of their sockets). Missing entries are ignored. Call it
 // only after the final Read that should count these tgids.
 func (p *Probes) Evict(tgids []uint32) error {
 	if len(tgids) == 0 {
@@ -343,6 +373,28 @@ func (p *Probes) Evict(tgids []uint32) error {
 	}
 
 	var errs []error
+	// Owner entries of sockets the tgid still holds (or that children
+	// inherited) would otherwise attribute later events to it again.
+	var (
+		sk       uint64
+		o        latscopeOwner
+		deadSock []uint64
+	)
+	oit := p.maps.Owner.Iterate()
+	for oit.Next(&sk, &o) {
+		if _, ok := set[o.Tgid]; ok {
+			deadSock = append(deadSock, sk)
+		}
+	}
+	if err := oit.Err(); err != nil {
+		errs = append(errs, fmt.Errorf("scan owner: %w", err))
+	}
+	for _, k := range deadSock {
+		if err := p.maps.Owner.Delete(k); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+			errs = append(errs, fmt.Errorf("delete owner: %w", err))
+		}
+	}
+
 	var (
 		key  latscopeSysKey
 		vals []model.Hist

@@ -103,6 +103,16 @@ latscope's own user-space CPU while tracing redis: 0.284% of one core attached, 
 - `make smoke` brings up the compose demo and checks that metrics flow end to end.
 - CI (`.github/workflows/ci.yml`): vet and race tests on Linux and macOS, a check that the committed bpf2go output (including the `.o`) matches a regeneration with pinned clang 14, integration tests on `ubuntu-latest`, and linux/amd64 + linux/arm64 cross-builds.
 
+## Memory footprint
+
+The histogram maps are preallocated per-CPU hash maps, so their kernel memory is fixed at load time and scales with the number of possible CPUs:
+
+```
+approx (sys_hist entries + 2 x tcp hist entries) x 528 B x possible CPUs, plus small maps
+```
+
+`sys_hist` has `--max-entries` entries (default 10240); `tcp_connect_hist` and `tcp_rtt_hist` have `max(1024, --max-entries/4)` (default 2560 each). At defaults that is (10240 + 2 x 2560) x 528 B = about 7.7 MiB per CPU: about 62 MiB on 8 CPUs and about 495 MiB on 64 CPUs. The other maps (in-flight syscalls, socket owners, counters) add a few MiB. Lower `--max-entries` on large machines. A disabled feature (`--no-syscalls` or `--no-tcp`) shrinks its maps to a single entry.
+
 ## Kernel support
 
 Needs BTF (`/sys/kernel/btf/vmlinux`). Core features (syscalls, client-side connect latency, retransmits) need amd64 >= 5.8 or arm64 >= 6.0. RTT and accept-side attribution use fentry/fexit plus `bpf_get_func_ret`, which need amd64 >= 5.17 or arm64 >= 6.0; on older kernels they are disabled with a warning. These are documented goals, not a tested matrix. `--cgroup` needs cgroup v2. Actually verified: Docker Desktop's LinuxKit VM (kernel 6.12, arm64). CI targets `ubuntu-latest` (amd64) but has not been run yet; a multi-kernel matrix is on the roadmap.

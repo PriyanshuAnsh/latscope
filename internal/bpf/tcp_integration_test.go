@@ -263,12 +263,33 @@ func TestTCPEvict(t *testing.T) {
 		c.Close()
 	}
 
+	// A still-open socket keeps an owner entry; Evict must purge it so
+	// later events on the socket don't recreate state for the tgid.
+	open, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer open.Close()
+
 	s := read(t, p)
 	if s.Connect[self].Count == 0 || s.ConnectFail[self] == 0 {
 		t.Fatalf("missing data before evict: connect=%d fail=%d", s.Connect[self].Count, s.ConnectFail[self])
 	}
+	owners, err := p.ownerTgids()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owners[self] == 0 {
+		t.Fatalf("no owner entry for open socket before evict: %v", owners)
+	}
 	if err := p.Evict([]uint32{self}); err != nil {
 		t.Fatalf("Evict: %v", err)
+	}
+	if owners, err = p.ownerTgids(); err != nil {
+		t.Fatal(err)
+	}
+	if owners[self] != 0 {
+		t.Fatalf("owner entries for tgid %d remain after evict: %v", self, owners)
 	}
 	s = read(t, p)
 	_, c := s.Connect[self]
