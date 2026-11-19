@@ -3,6 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -18,6 +22,7 @@ func newTopCmd() *cobra.Command {
 		pf       probeFlags
 		interval time.Duration
 		perPID   bool
+		logFile  string
 	)
 	cmd := &cobra.Command{
 		Use:   "top",
@@ -31,14 +36,30 @@ func newTopCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// Logs would corrupt the alt screen: send them to --log-file
+			// (or nowhere) while the TUI runs.
+			logOut := io.Discard
+			if logFile != "" {
+				f, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+				if err != nil {
+					return fmt.Errorf("open log file: %w", err)
+				}
+				defer f.Close()
+				logOut = f
+			}
+			warnIfNotHostPIDNS()
 			probes, err := bpf.Load(cfg)
 			if err != nil {
 				return err
 			}
 			defer probes.Close()
 
+			prevLog := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(logOut, nil)))
+			defer slog.SetDefault(prevLog)
+
 			col := collector.New(probes, collector.Options{
-				PerPID: perPID, MaxSeries: 5000, StaleTTL: 60 * time.Second,
+				PerPID: perPID, MaxSeries: pf.maxSeries, StaleTTL: 60 * time.Second,
 			})
 			ctx, cancel := context.WithCancel(cmd.Context())
 			done := make(chan struct{})
@@ -52,5 +73,6 @@ func newTopCmd() *cobra.Command {
 	pf.register(cmd)
 	cmd.Flags().DurationVar(&interval, "interval", time.Second, "BPF map polling and refresh interval")
 	cmd.Flags().BoolVar(&perPID, "per-pid", false, "show one row per pid")
+	cmd.Flags().StringVar(&logFile, "log-file", "", "write logs here while the TUI runs (default: discard)")
 	return cmd
 }

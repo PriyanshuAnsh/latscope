@@ -21,11 +21,10 @@ import (
 
 func newRunCmd() *cobra.Command {
 	var (
-		pf        probeFlags
-		listen    string
-		interval  time.Duration
-		perPID    bool
-		maxSeries int
+		pf       probeFlags
+		listen   string
+		interval time.Duration
+		perPID   bool
 	)
 	cmd := &cobra.Command{
 		Use:   "run",
@@ -39,13 +38,14 @@ func newRunCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			warnIfNotHostPIDNS()
 			probes, err := bpf.Load(cfg)
 			if err != nil {
 				return err
 			}
 			defer probes.Close()
 			return serve(probes, listen, interval, collector.Options{
-				PerPID: perPID, MaxSeries: maxSeries, StaleTTL: 60 * time.Second,
+				PerPID: perPID, MaxSeries: pf.maxSeries, StaleTTL: 60 * time.Second,
 			})
 		},
 	}
@@ -53,7 +53,6 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().StringVar(&listen, "listen", ":9090", "address for the /metrics endpoint")
 	cmd.Flags().DurationVar(&interval, "interval", 5*time.Second, "BPF map polling interval")
 	cmd.Flags().BoolVar(&perPID, "per-pid", false, "add a pid label to series")
-	cmd.Flags().IntVar(&maxSeries, "max-series", 5000, "maximum number of series kept")
 	return cmd
 }
 

@@ -38,3 +38,21 @@ func TestUnknownSyscallFlag(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestTopSharedFlags(t *testing.T) {
+	root := newRootCmd()
+	for _, name := range []string{"run", "top"} {
+		cmd, _, err := root.Find([]string{name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := cmd.Flags().Lookup("max-series")
+		if f == nil || f.DefValue != "5000" {
+			t.Fatalf("%s --max-series = %+v, want default 5000", name, f)
+		}
+	}
+	top, _, _ := root.Find([]string{"top"})
+	if f := top.Flags().Lookup("log-file"); f == nil || f.DefValue != "" {
+		t.Fatalf("top --log-file = %+v", f)
+	}
+}
