@@ -26,6 +26,7 @@ func newRootCmd() *cobra.Command {
 		},
 	})
 	root.AddCommand(newRunCmd())
+	root.AddCommand(newTopCmd())
 	return root
 }
 
