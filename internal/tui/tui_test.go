@@ -147,3 +147,52 @@ func TestSortDeterministic(t *testing.T) {
 		t.Fatalf("order differs:\n%s\n---\n%s", v1.View(), v2.View())
 	}
 }
+
+func TestQuantilesUseRecentWindow(t *testing.T) {
+	const refresh = 20 * time.Second // window of ceil(60s/20s) = 3 ticks
+	cur := collector.Series{Kind: collector.KindSyscall,
+		Labels: collector.Labels{Comm: "app", Syscall: "read"},
+		Total:  hist(30, 1000), // old, slow (~2.1s): lifetime dominated by it
+		Recent: hist(30, 10),
+	}
+	m := NewModel(func() []collector.Series { return []collector.Series{cur} }, refresh)
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m, _ = m.Update(TickMsg{}) // window: [slow]
+	if v := m.View(); !strings.Contains(v, "(last 60s)") || !strings.Contains(v, "2.1s") {
+		t.Fatalf("want slow p99 and window header:\n%s", v)
+	}
+
+	// New fast data; Total stays dominated by the old slow observations.
+	cur.Recent = hist(20, 5) // ~2.1ms
+	cur.Total.Add(cur.Recent)
+	m, _ = m.Update(TickMsg{}) // window: [slow, fast]
+	m, _ = m.Update(TickMsg{}) // window: [slow, fast, fast]
+	if v := m.View(); !strings.Contains(v, "2.1s") {
+		t.Fatalf("old data still in window, want p99 2.1s:\n%s", v)
+	}
+	m, _ = m.Update(TickMsg{}) // window: [fast, fast, fast]
+	v := m.View()
+	if strings.Contains(v, "2.1s") || !strings.Contains(v, "2.1ms") {
+		t.Fatalf("p99/max should reflect only the recent window (2.1ms):\n%s", v)
+	}
+	if !strings.Contains(v, "0.2") { // rate: 5 calls / 20s
+		t.Fatalf("rate should stay Recent/refresh:\n%s", v)
+	}
+
+	// Idle window: all quantile columns show "-".
+	cur.Recent = model.Hist{}
+	for i := 0; i < 3; i++ {
+		m, _ = m.Update(TickMsg{})
+	}
+	v = m.View()
+	var row []string
+	for _, line := range strings.Split(v, "\n") {
+		if strings.HasPrefix(line, "app") {
+			row = strings.Fields(line)
+		}
+	}
+	// COMM SYSCALL CALLS/s P50 P99 MAX-BUCKET
+	if len(row) != 6 || row[3] != "-" || row[4] != "-" || row[5] != "-" {
+		t.Fatalf("empty window should render '-' quantiles, got %q:\n%s", row, v)
+	}
+}

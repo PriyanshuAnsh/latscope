@@ -40,9 +40,15 @@ var (
 	dimStyle    = lipgloss.NewStyle().Faint(true)
 )
 
+// quantileWindow is the span of recent polls that P50/P99/MAX-BUCKET are
+// computed over, so recent regressions are not hidden by lifetime totals.
+const quantileWindow = 60 * time.Second
+
 type model_ struct {
 	view    func() []collector.Series
 	refresh time.Duration
+	winLen  int                              // ticks per quantileWindow
+	rings   map[collector.Labels]*recentRing // per-series last winLen Recent hists
 
 	series        []collector.Series
 	which         viewKind
@@ -59,7 +65,70 @@ func NewModel(view func() []collector.Series, refresh time.Duration) tea.Model {
 	if refresh <= 0 {
 		refresh = time.Second
 	}
-	return &model_{view: view, refresh: refresh}
+	n := int(math.Ceil(float64(quantileWindow) / float64(refresh)))
+	return &model_{view: view, refresh: refresh, winLen: max(n, 1),
+		rings: map[collector.Labels]*recentRing{}}
+}
+
+// recentRing holds the last n Recent histograms of one series and their sum.
+type recentRing struct {
+	hists []model.Hist
+	next  int
+	sum   model.Hist
+}
+
+func (r *recentRing) push(h model.Hist, n int) {
+	if len(r.hists) < n {
+		r.hists = append(r.hists, h)
+	} else {
+		r.sum = r.sum.Sub(r.hists[r.next])
+		r.hists[r.next] = h
+		r.next = (r.next + 1) % n
+	}
+	r.sum.Add(h)
+}
+
+// windowKey identifies a histogram series across ticks. Kind is folded
+// into Map, which histogram series don't use.
+func windowKey(s collector.Series) collector.Labels {
+	l := s.Labels
+	l.Map = fmt.Sprint(int(s.Kind))
+	return l
+}
+
+// refreshSeries re-reads the collector and pushes each histogram series'
+// Recent delta into its window; windows of vanished series are dropped.
+func (m *model_) refreshSeries() {
+	m.series = m.view()
+	seen := make(map[collector.Labels]bool, len(m.series))
+	for _, s := range m.series {
+		switch s.Kind {
+		case collector.KindSyscall, collector.KindConnect, collector.KindRTT:
+		default:
+			continue
+		}
+		k := windowKey(s)
+		seen[k] = true
+		r := m.rings[k]
+		if r == nil {
+			r = &recentRing{}
+			m.rings[k] = r
+		}
+		r.push(s.Recent, m.winLen)
+	}
+	for k := range m.rings {
+		if !seen[k] {
+			delete(m.rings, k)
+		}
+	}
+}
+
+// window returns the merged Recent histograms of s over quantileWindow.
+func (m *model_) window(s collector.Series) model.Hist {
+	if r := m.rings[windowKey(s)]; r != nil {
+		return r.sum
+	}
+	return model.Hist{}
 }
 
 func (m *model_) tick() tea.Cmd {
@@ -67,14 +136,14 @@ func (m *model_) tick() tea.Cmd {
 }
 
 func (m *model_) Init() tea.Cmd {
-	m.series = m.view()
+	m.refreshSeries()
 	return m.tick()
 }
 
 func (m *model_) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case TickMsg:
-		m.series = m.view()
+		m.refreshSeries()
 		return m, m.tick()
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -195,7 +264,7 @@ func (m *model_) View() string {
 		title = "TCP"
 	}
 	var out strings.Builder
-	fmt.Fprintf(&out, "latscope top - %s - sort: %s", title, sortNames[m.sort])
+	fmt.Fprintf(&out, "latscope top - %s - sort: %s - quantiles (last %.0fs)", title, sortNames[m.sort], quantileWindow.Seconds())
 	if m.filter != "" {
 		fmt.Fprintf(&out, " - filter: %q", m.filter)
 	}
@@ -239,9 +308,10 @@ func (m *model_) syscallRows(perPID bool) ([]string, []row) {
 			cols = append(cols, s.Labels.PID)
 		}
 		rate := m.rate(s.Recent.Count)
-		p99 := s.Total.Quantile(0.99)
+		w := m.window(s)
+		p99 := w.Quantile(0.99)
 		cols = append(cols, s.Labels.Syscall, fmt.Sprintf("%.1f", rate),
-			fmtDur(s.Total.Quantile(0.5)), fmtDur(p99), fmtDur(maxBucket(s.Total)))
+			fmtDur(w.Quantile(0.5)), fmtDur(p99), fmtDur(maxBucket(w)))
 		rows = append(rows, row{cols: cols, p99: p99, rate: rate,
 			name: s.Labels.Comm})
 	}
@@ -277,9 +347,9 @@ func (m *model_) tcpRows(perPID bool) ([]string, []row) {
 		}
 		switch s.Kind {
 		case collector.KindConnect:
-			a.connect = s.Total
+			a.connect = m.window(s)
 		case collector.KindRTT:
-			a.rtt = s.Total
+			a.rtt = m.window(s)
 		case collector.KindRetrans:
 			a.retrans = s.RecentCounter
 		case collector.KindConnectFail:
