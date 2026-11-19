@@ -17,7 +17,7 @@ RUN_DEV := docker run --rm --privileged --pid=host \
 # to the host user so Linux hosts don't end up with root-owned sources.
 FIX_OWNER := chown -R $(HOST_UID):$(HOST_GID) internal/bpf
 
-.PHONY: build test devimg generate itest shell vmlinux image demo demo-down smoke
+.PHONY: build test devimg generate itest shell vmlinux image demo demo-down smoke bench
 
 build:
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) go build -ldflags "-X main.version=$(VERSION)" -o bin/latscope ./cmd/latscope
@@ -65,3 +65,8 @@ demo-down:
 
 smoke:
 	deploy/compose/smoke.sh
+
+# Overhead benchmark. Report on stdout (`make bench > docs/benchmarks.md`),
+# progress on stderr.
+bench:
+	@$(RUN_DEV) $(DEV_IMG) sh -c 'mkdir -p /tmp/bench && go build -o /tmp/bench/latscope ./cmd/latscope && go build -o /tmp/bench/getppid ./bench/getppid && bench/run.sh'

@@ -1,5 +1,5 @@
 FROM golang:1.26-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    clang llvm libbpf-dev bpftool iproute2 linux-perf curl ca-certificates \
+    clang llvm libbpf-dev bpftool iproute2 linux-perf curl ca-certificates redis-server redis-tools procps util-linux \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
