@@ -83,3 +83,23 @@ func TestInvalidLabelDoesNotPanic(t *testing.T) {
 		t.Fatalf("valid series missing:\n%s", rec.Body.String())
 	}
 }
+
+// A torn per-CPU read can leave Count below the bucket total; +Inf (the
+// count) must never be below the last finite bucket.
+func TestHistCountNotBelowBuckets(t *testing.T) {
+	var h model.Hist
+	h.Buckets[11], h.Buckets[20] = 3, 2
+	h.Count, h.SumNs = 4, 5000 // torn: buckets sum to 5
+	view := func() []collector.Series {
+		return []collector.Series{{Kind: collector.KindSyscall, Labels: collector.Labels{Comm: "a", Syscall: "read"}, Total: h}}
+	}
+	s := scrape(t, New(view, false))
+	for _, w := range []string{
+		`latscope_syscall_latency_seconds_bucket{comm="a",syscall="read",le="+Inf"} 5`,
+		`latscope_syscall_latency_seconds_count{comm="a",syscall="read"} 5`,
+	} {
+		if !strings.Contains(s, w) {
+			t.Errorf("missing %q in\n%s", w, s)
+		}
+	}
+}

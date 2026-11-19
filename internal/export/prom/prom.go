@@ -70,8 +70,18 @@ func (e *exporter) Collect(ch chan<- prometheus.Metric) {
 
 // hist and counter never panic: a bad label (e.g. invalid UTF-8) yields an
 // invalid metric that fails only that series' scrape, not the agent.
+//
+// The count is max(Count, sum of buckets): per-CPU slots are read without a
+// lock, so a torn read can leave Count below the buckets, and +Inf (the
+// count) must not be below the last finite bucket.
 func hist(d *prometheus.Desc, s collector.Series, l []string) prometheus.Metric {
-	m, err := prometheus.NewConstHistogram(d, s.Total.Count, s.Total.SumSeconds(), s.Total.PromBuckets(), l...)
+	count := s.Total.Count
+	var sum uint64
+	for _, b := range s.Total.Buckets {
+		sum += b
+	}
+	count = max(count, sum)
+	m, err := prometheus.NewConstHistogram(d, count, s.Total.SumSeconds(), s.Total.PromBuckets(), l...)
 	if err != nil {
 		return prometheus.NewInvalidMetric(d, err)
 	}
