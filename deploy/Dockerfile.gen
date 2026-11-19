@@ -1,0 +1,8 @@
+# Lean image for reproducible `go generate ./internal/bpf/...` (CI generate-check).
+# Toolchain versions are pinned to the ones that produced the committed
+# latscope_bpfel.o (Debian bookworm clang 14.0.6).
+FROM golang:1.26-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    clang=1:14.0-55.7~deb12u1 llvm=1:14.0-55.7~deb12u1 libbpf-dev bpftool \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src

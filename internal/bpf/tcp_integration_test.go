@@ -113,6 +113,10 @@ func TestAcceptAttribution(t *testing.T) {
 	self := uint32(os.Getpid())
 	p := load(t, Config{EnableTCP: true, Tgid: self})
 	if !p.Features().Accept || !p.Features().RTT {
+		// CI sets LATSCOPE_REQUIRE_FENTRY=1 so a missing fentry is a failure, not a silent skip.
+		if os.Getenv("LATSCOPE_REQUIRE_FENTRY") != "" {
+			t.Fatalf("fentry/fexit required but unavailable: features=%+v reason=%v", p.Features(), p.fentryErr)
+		}
 		t.Skipf("fentry/fexit unavailable: features=%+v reason=%v", p.Features(), p.fentryErr)
 	}
 
