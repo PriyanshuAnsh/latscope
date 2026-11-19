@@ -110,9 +110,6 @@ func (m *model_) editKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case tea.KeyRunes, tea.KeySpace:
 		m.input += string(msg.Runes)
-		if msg.Type == tea.KeySpace {
-			m.input += " "
-		}
 	}
 	return m, nil
 }
@@ -167,7 +164,10 @@ func (m *model_) View() string {
 				return a.p99 > b.p99
 			}
 		}
-		return a.name < b.name
+		if a.name != b.name {
+			return a.name < b.name
+		}
+		return strings.Join(a.cols, "\x00") < strings.Join(b.cols, "\x00")
 	})
 
 	widths := make([]int, len(header))

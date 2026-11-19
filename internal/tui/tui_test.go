@@ -127,3 +127,23 @@ func TestDroppedFooter(t *testing.T) {
 		t.Fatalf("no dropped footer:\n%s", m.View())
 	}
 }
+
+func TestFilterSpaceSingle(t *testing.T) {
+	m := newTest(sys("a b", "read", 20, 1))
+	m = keys(m, "/a")
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}})
+	m = keys(m, "b")
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if got := m.(*model_).filter; got != "a b" {
+		t.Fatalf("filter=%q want %q", got, "a b")
+	}
+}
+
+func TestSortDeterministic(t *testing.T) {
+	a, b := sys("same", "read", 20, 1), sys("same", "write", 20, 1)
+	v1 := keys(newTest(a, b), "ss") // p99 -> rate -> name
+	v2 := keys(newTest(b, a), "ss")
+	if v1.View() != v2.View() {
+		t.Fatalf("order differs:\n%s\n---\n%s", v1.View(), v2.View())
+	}
+}

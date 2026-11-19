@@ -3,6 +3,7 @@ package bpf
 import (
 	"bytes"
 	"strings"
+	"unicode"
 )
 
 // sanitizeComm turns raw kernel comm bytes (attacker-controllable via
@@ -13,7 +14,7 @@ func sanitizeComm(b []byte) string {
 	}
 	s := strings.ToValidUTF8(string(b), "�")
 	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
+		if !unicode.IsPrint(r) {
 			return '?'
 		}
 		return r
