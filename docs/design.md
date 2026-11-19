@@ -21,7 +21,7 @@ Trimmed from the v1 design spec: intent, architecture, kernel side and userspace
 - Disk/block I/O latency (planned v2).
 - Distributed tracing, per-request spans, OpenTelemetry traces.
 - Kubernetes DaemonSet/Helm packaging (nice v2; v1 is a binary + Docker image).
-- Kernels without BTF (< 5.8-ish) or non-Linux hosts.
+- Kernels without BTF (core features need amd64 >= 5.8 / arm64 >= 6.0; RTT and accept-side attribution need amd64 >= 5.17 / arm64 >= 6.0) or non-Linux hosts.
 - Windows/macOS native support (macOS used only as dev host via Docker Desktop).
 
 ## Architecture

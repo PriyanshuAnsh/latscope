@@ -12,9 +12,11 @@ latscope answers "which process is slow, and is it the kernel (syscalls) or the 
 Run the agent from the image (image publishing: TODO, build it locally with `make image` until then):
 
 ```sh
-docker run --rm --privileged --pid=host -v /sys/kernel/debug:/sys/kernel/debug -p 9090:9090 ghcr.io/priyanshuansh/latscope:latest
+docker run --rm --privileged --pid=host -v /sys/kernel/debug:/sys/kernel/debug -v /sys/fs/cgroup:/sys/fs/cgroup:ro -p 127.0.0.1:9090:9090 ghcr.io/priyanshuansh/latscope:latest
 curl -s localhost:9090/metrics | grep latscope_
 ```
+
+The cgroup mount is only needed for `--cgroup`. Note that `--listen` defaults to `:9090` inside the container; the `127.0.0.1` in `-p` keeps it off the network (see Security).
 
 Or bring up the full demo (latscope, Prometheus, Grafana, and a load generator with an fsync-heavy disk workload and a lossy, delayed network):
 
@@ -103,7 +105,7 @@ latscope's own user-space CPU while tracing redis: 0.284% of one core attached, 
 
 ## Kernel support
 
-Needs BTF (`/sys/kernel/btf/vmlinux`). Documented goal, not exhaustively CI-verified: amd64 >= 5.8, arm64 >= 6.0 (BPF trampolines/fentry on arm64 landed around 6.0). Where fentry is unavailable, RTT and accept-side attribution are disabled with a warning; syscalls, client-side connect latency and retransmits still work. `--cgroup` needs cgroup v2. Verified on Docker Desktop (6.12 arm64) and the GitHub `ubuntu-latest` runner; a multi-kernel matrix is on the roadmap.
+Needs BTF (`/sys/kernel/btf/vmlinux`). Core features (syscalls, client-side connect latency, retransmits) need amd64 >= 5.8 or arm64 >= 6.0. RTT and accept-side attribution use fentry/fexit plus `bpf_get_func_ret`, which need amd64 >= 5.17 or arm64 >= 6.0; on older kernels they are disabled with a warning. These are documented goals, not a tested matrix. `--cgroup` needs cgroup v2. Actually verified: Docker Desktop's LinuxKit VM (kernel 6.12, arm64). CI targets `ubuntu-latest` (amd64) but has not been run yet; a multi-kernel matrix is on the roadmap.
 
 ## Security
 

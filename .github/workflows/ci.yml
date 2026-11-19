@@ -32,10 +32,12 @@ jobs:
         run: >
           docker run --rm -v "$PWD":/src -w /src latscope-gen
           sh -c 'git config --global --add safe.directory /src && go generate ./internal/bpf/...'
-      # Verified byte-identical: the committed arm64-generated .o and .go match
-      # a linux/amd64 regeneration with the pinned clang 14.0.6.
+      # Verified locally by regenerating under emulated linux/amd64: the
+      # committed arm64-generated .o and .go were byte-identical.
       - name: Generated files are up to date
-        run: git diff --exit-code -- internal/bpf
+        run: |
+          git diff --exit-code -- internal/bpf
+          test -z "$(git status --porcelain -- internal/bpf)"
 
   integration:
     runs-on: ubuntu-latest
