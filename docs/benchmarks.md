@@ -42,7 +42,7 @@ contend with redis and the client for CPU, which may inflate the redis overhead.
 | attached | 195886.38 | 165425.97 - 214362.27 | 206398.36 | 196850.39 - 210084.03 | -26.7% | -25.9% |
 | filtered-out | 242718.45 | 211416.50 - 250941.03 | 246305.42 | 222965.44 - 252844.50 | -9.2% | -11.6% |
 
-## latscope user-space CPU
+## latscope process CPU (user+sys, from schedstat)
 
 | Mode | latscope CPU (% of one core) |
 |---|---|

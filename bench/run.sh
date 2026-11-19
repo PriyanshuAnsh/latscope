@@ -208,7 +208,7 @@ for m in "${MODES[@]}"; do
 done
 cat <<MD
 
-## latscope user-space CPU
+## latscope process CPU (user+sys, from schedstat)
 
 | Mode | latscope CPU (% of one core) |
 |---|---|

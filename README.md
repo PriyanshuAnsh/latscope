@@ -2,21 +2,23 @@
 
 Zero-instrumentation latency observability for Linux: per-process syscall and TCP latency, powered by eBPF.
 
-<!-- TODO: record docs/demo.gif (vhs or asciinema) of `make demo` + `latscope top`. The file does not exist yet. -->
-![latscope demo](docs/demo.gif)
+<!-- ![latscope demo](docs/demo.gif) TODO: record with vhs -->
 
 latscope answers "which process is slow, and is it the kernel (syscalls) or the network (TCP)?" without touching the target application. A single static Go binary loads its own CO-RE eBPF programs, aggregates log2 latency histograms in the kernel, and serves them as Prometheus metrics or a live terminal view.
 
 ## Quickstart
 
-Run the agent from the image (image publishing: TODO, build it locally with `make image` until then):
+Build the image locally and run the agent:
 
 ```sh
-docker run --rm --privileged --pid=host -v /sys/kernel/debug:/sys/kernel/debug -v /sys/fs/cgroup:/sys/fs/cgroup:ro -p 127.0.0.1:9090:9090 ghcr.io/priyanshuansh/latscope:latest
+make image IMG=latscope:latest
+docker run --rm --privileged --pid=host -v /sys/kernel/debug:/sys/kernel/debug -v /sys/fs/cgroup:/sys/fs/cgroup:ro -p 127.0.0.1:9090:9090 latscope:latest
 curl -s localhost:9090/metrics | grep latscope_
 ```
 
-The cgroup mount is only needed for `--cgroup`. Note that `--listen` defaults to `:9090` inside the container; the `127.0.0.1` in `-p` keeps it off the network (see Security).
+Published image: coming soon (ghcr).
+
+`--pid=host` is required: latscope checks process liveness through `/proc`, and warns at startup if it is not in the host PID namespace. The cgroup mount is only needed for `--cgroup`. Note that `--listen` defaults to `:9090` inside the container; the `127.0.0.1` in `-p` keeps it off the network (see Security).
 
 Or bring up the full demo (latscope, Prometheus, Grafana, and a load generator with an fsync-heavy disk workload and a lossy, delayed network):
 
@@ -37,7 +39,9 @@ sudo bin/latscope top                           # live terminal view
 
 `top` keys: `tab` toggles syscall/TCP view, `s` cycles the sort, `/` filters by name, `q` quits.
 
-Flags shared by `run` and `top`: `--pid`, `--comm` (name prefix), `--cgroup` (cgroup v2 path), `--syscalls read,write,...` (in-kernel allowlist), `--no-tcp`, `--no-syscalls`, `--max-entries`, `--per-pid`, `--interval`. `run` also takes `--listen` (default `:9090`) and `--max-series` (default 5000).
+Flags shared by `run` and `top`: `--pid`, `--comm` (name prefix), `--cgroup` (cgroup v2 path), `--syscalls read,write,...` (in-kernel allowlist), `--no-tcp`, `--no-syscalls` (not both), `--max-entries`, `--max-series` (default 5000), `--per-pid`, `--interval`. `run` also takes `--listen` (default `:9090`). `top` takes `--log-file` (logs are discarded while the TUI runs unless set).
+
+`top` computes P50/P99/MAX-BUCKET over the last 60 seconds; rates are per refresh interval.
 
 ## Metrics
 
@@ -52,7 +56,7 @@ Labels are `comm` only by default; `--per-pid` adds `pid`. Histograms use fixed 
 | `latscope_tcp_connect_failures_total` | counter | `comm` | Failed TCP `connect()` attempts per process |
 | `latscope_events_dropped_total` | counter | `map` | Events dropped because a BPF map was full |
 
-Cardinality is capped (`--max-series`, default 5000); beyond it, series fold into `comm="[other]"`. TCP activity that latscope cannot attribute to a process (for example sockets opened before it started) is reported as `comm="[unattributed]"` when no filter is set.
+Cardinality is capped (`--max-series`, default 5000); beyond it, series fold into `comm="[other]"`. Series of exited processes are removed with `--per-pid`; without it, a `comm` idle for 10 minutes is dropped and restarts from zero (a counter reset) if it comes back. TCP activity that latscope cannot attribute to a process (for example sockets opened before it started) is reported as `comm="[unattributed]"` when no filter is set.
 
 ## Architecture
 
@@ -94,7 +98,7 @@ Measured, not hand-waved. The tables below are medians of 5 interleaved trials, 
 | attached | 195886.38 | 206398.36 | -26.7% | -25.9% |
 | filtered-out | 242718.45 | 246305.42 | -9.2% | -11.6% |
 
-latscope's own user-space CPU while tracing redis: 0.284% of one core attached, 0.036% filtered-out. The in-kernel probe cost is charged to the traced processes and shows up in the tables above. Reproduce with `make bench`.
+latscope process CPU (user+sys, from schedstat) while tracing redis: 0.284% of one core attached, 0.036% filtered-out. The in-kernel probe cost is charged to the traced processes and shows up in the tables above. Reproduce with `make bench`.
 
 ## Testing
 
