@@ -211,6 +211,46 @@ func (p *Probes) Read() (model.Snapshot, error) {
 	return s, nil
 }
 
+// Evict deletes all kernel state keyed by the given tgids (sys_hist and comms
+// today; Task 6 adds the TCP maps here). Missing entries are ignored. Call it
+// only after the final Read that should count these tgids.
+func (p *Probes) Evict(tgids []uint32) error {
+	if len(tgids) == 0 {
+		return nil
+	}
+	set := make(map[uint32]struct{}, len(tgids))
+	for _, t := range tgids {
+		set[t] = struct{}{}
+	}
+
+	var errs []error
+	var (
+		key  latscopeSysKey
+		vals []model.Hist
+		dead []latscopeSysKey
+	)
+	it := p.maps.SysHist.Iterate()
+	for it.Next(&key, &vals) {
+		if _, ok := set[key.Tgid]; ok {
+			dead = append(dead, key)
+		}
+	}
+	if err := it.Err(); err != nil {
+		errs = append(errs, fmt.Errorf("scan sys_hist: %w", err))
+	}
+	for _, k := range dead {
+		if err := p.maps.SysHist.Delete(k); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+			errs = append(errs, fmt.Errorf("delete sys_hist: %w", err))
+		}
+	}
+	for t := range set {
+		if err := p.maps.Comms.Delete(t); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+			errs = append(errs, fmt.Errorf("delete comms[%d]: %w", t, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // Features reports which optional TCP capabilities are active.
 func (p *Probes) Features() Features { return p.features }
 

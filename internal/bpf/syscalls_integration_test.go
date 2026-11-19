@@ -174,3 +174,35 @@ func TestNoLeakOnExit(t *testing.T) {
 		t.Fatalf("start map has %d entries after children exited, want <= 2", n)
 	}
 }
+
+func hasTgid(s model.Snapshot, tgid uint32) (keys bool, comm bool) {
+	for k := range s.Syscalls {
+		if k.Tgid == tgid {
+			keys = true
+		}
+	}
+	_, comm = s.Comms[tgid]
+	return
+}
+
+func TestEvict(t *testing.T) {
+	p := load(t, Config{EnableSyscalls: true})
+	cmd := exec.Command("sh", "-c", "cat /proc/self/stat >/dev/null; sleep 0.05")
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	child := uint32(cmd.ProcessState.Pid())
+
+	if k, c := hasTgid(read(t, p), child); !k || !c {
+		t.Fatalf("child %d missing before evict: keys=%v comm=%v", child, k, c)
+	}
+	if err := p.Evict([]uint32{child}); err != nil {
+		t.Fatalf("Evict: %v", err)
+	}
+	if k, c := hasTgid(read(t, p), child); k || c {
+		t.Fatalf("child %d remains after evict: keys=%v comm=%v", child, k, c)
+	}
+	if err := p.Evict([]uint32{child}); err != nil {
+		t.Fatalf("second Evict: %v", err)
+	}
+}
