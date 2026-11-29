@@ -185,10 +185,23 @@ int handle_inet_csk_accept(__u64 *ctx)
 	return 0;
 }
 
+/* Newer kernels (after v6.12) made tcp_retransmit_skb a standalone
+ * TRACE_EVENT with an extra err field and removed the tcp_event_sk_skb event
+ * class, so trace_event_raw_tcp_event_sk_skb no longer exists in their BTF.
+ * This flavor (the ___new suffix is ignored by CO-RE) matches the new
+ * trace_event_raw_tcp_retransmit_skb; only skaddr is read. */
+struct trace_event_raw_tcp_retransmit_skb___new {
+	const void *skaddr;
+} __attribute__((preserve_access_index));
+
 SEC("tp/tcp/tcp_retransmit_skb")
-int handle_tcp_retransmit_skb(struct trace_event_raw_tcp_event_sk_skb *ctx)
+int handle_tcp_retransmit_skb(void *ctx)
 {
-	__u64 sk = (__u64)ctx->skaddr;
+	__u64 sk;
+	if (bpf_core_type_exists(struct trace_event_raw_tcp_event_sk_skb))
+		sk = (__u64)((struct trace_event_raw_tcp_event_sk_skb *)ctx)->skaddr;
+	else
+		sk = (__u64)((struct trace_event_raw_tcp_retransmit_skb___new *)ctx)->skaddr;
 	__u32 tgid = 0;
 	struct owner *o = bpf_map_lookup_elem(&owner, &sk);
 	if (o)

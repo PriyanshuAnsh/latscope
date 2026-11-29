@@ -38,6 +38,14 @@ jobs:
         run: |
           git diff --exit-code -- internal/bpf
           test -z "$(git status --porcelain -- internal/bpf)"
+      # On mismatch, publish the regenerated files so they can be committed
+      # without a local Docker toolchain.
+      - name: Upload regenerated files
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bpf2go-generated
+          path: internal/bpf/latscope_bpfel.*
 
   integration:
     runs-on: ubuntu-latest
