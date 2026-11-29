@@ -198,10 +198,13 @@ SEC("tp/tcp/tcp_retransmit_skb")
 int handle_tcp_retransmit_skb(void *ctx)
 {
 	__u64 sk;
+	/* BPF_CORE_READ, not a direct ctx load: clang merges the two branches
+	 * into one ctx+off pointer, and the verifier rejects loads through a
+	 * modified ctx pointer. */
 	if (bpf_core_type_exists(struct trace_event_raw_tcp_event_sk_skb))
-		sk = (__u64)((struct trace_event_raw_tcp_event_sk_skb *)ctx)->skaddr;
+		sk = (__u64)BPF_CORE_READ((struct trace_event_raw_tcp_event_sk_skb *)ctx, skaddr);
 	else
-		sk = (__u64)((struct trace_event_raw_tcp_retransmit_skb___new *)ctx)->skaddr;
+		sk = (__u64)BPF_CORE_READ((struct trace_event_raw_tcp_retransmit_skb___new *)ctx, skaddr);
 	__u32 tgid = 0;
 	struct owner *o = bpf_map_lookup_elem(&owner, &sk);
 	if (o)
